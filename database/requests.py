@@ -1,8 +1,8 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert
 from database.models import User, Group
-from database.exceptions import MaxRetriesExceededError
 from datetime import datetime, timezone, timedelta
 from loguru import logger
 
@@ -12,47 +12,23 @@ async def find_or_create(
         name: str,
         id: int,
         session: AsyncSession,
-        attempts: int,
-        max_limit: int
+        **kwargs
 ) -> User | Group:
     now = datetime.now(timezone.utc)
-    stmt = select(model_type).where(model_type.id == id)
-    result = await session.execute(stmt)
-    model_obj: Group | User | None = result.scalar_one_or_none()
+    stmt = (
+        insert(model_type)
+        .values(id=id, subscription_until=now, name=name, **kwargs)
+        .on_conflict_do_update(
+            index_elements=[model_type.id],
+            set_={"id": insert(model_type).excluded.id}
+        )
+        .returning(model_type)
+    )
 
-    if model_obj is None:
-        if model_type is User:
-            model_obj: User = User(
-                id=id,  # type: ignore
-                username=name,  # type: ignore
-                subscription_until=now  # type: ignore
-            )
-        elif model_type is Group:
-            model_obj: Group = Group(
-                id=id,  # type: ignore
-                group_name=name,  # type: ignore
-                subscription_until=now  # type: ignore
-            )
-        try:
-            session.add(model_obj)
-            await session.commit()
-            await session.refresh(model_obj)
-        except IntegrityError:
-            await session.rollback()
-            logger.error(f"IntegrityError: {model_type.__name__} (ID: {id}) already exists (race condition), attempt {attempts}/{max_limit}")
-            if attempts > max_limit:
-                logger.critical(f"Max retries limit ({max_limit}) reached for {model_type.__name__} (ID: {id})")
-                raise MaxRetriesExceededError()
-            return await find_or_create(
-                model_type=model_type,
-                id=id, name=name,
-                session=session,
-                attempts=attempts + 1,
-                max_limit=max_limit
-            )
+    result = (await session.execute(stmt)).scalar_one()
+    await session.commit()
 
-    return model_obj  # type: ignore
-
+    return result
 
 async def subscription_check(
         model_type: type[User | Group],
@@ -90,8 +66,6 @@ async def add_subscription_days(
         id: int,
         days: int,
         name: str,
-        attempts: int,
-        max_limit: int
 ):
     now = datetime.now(timezone.utc)
 
@@ -100,8 +74,6 @@ async def add_subscription_days(
         id=id,
         session=session,
         name=name,
-        attempts=attempts,
-        max_limit=max_limit
     )
 
     if not user:

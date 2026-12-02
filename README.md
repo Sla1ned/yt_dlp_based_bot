@@ -1,4 +1,4 @@
-# Telegram Video Downloader Bot 1.0.0
+# Telegram Video Downloader Bot 0.2.0
 
 [🇬🇧 English](#english) | [🇷🇺 Русский](#русский)
 

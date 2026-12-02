@@ -10,7 +10,7 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
 
-    username: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
 
     subscription_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     def __repr__(self) -> str:
@@ -21,7 +21,7 @@ class Group(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
 
-    group_name: Mapped[str] = mapped_column(String, nullable=True)
+    name: Mapped[str] = mapped_column(String, nullable=True)
 
     subscription_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     def __repr__(self) -> str:

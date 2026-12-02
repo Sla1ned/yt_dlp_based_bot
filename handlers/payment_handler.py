@@ -2,13 +2,14 @@ from aiogram import Router, F
 from aiogram.types import LabeledPrice, PreCheckoutQuery, Message
 from aiogram.filters import Command, CommandObject
 from aiogram.enums import ChatType
+from sqlalchemy.exc import DatabaseError
 from keyboards.keyboard import subscription_buy
 from database.requests import add_subscription_days
 from database.models import Group, User
-from database.exceptions import MaxRetriesExceededError
 from sqlalchemy.ext.asyncio import AsyncSession
 from settings import settings
 from loguru import logger
+import asyncio
 import html
 
 rt = Router()
@@ -75,16 +76,15 @@ async def process_successful_payment(message: Message, session: AsyncSession):
     user_id = message.from_user.id
 
     try:
+
         if message.chat.type == ChatType.PRIVATE:
-            user_name = message.from_user.username or message.from_user.first_name or f"User: {message.from_user.id}"
+            model_name = message.from_user.username or message.from_user.first_name or f"User: {message.from_user.id}"
             await add_subscription_days(
                 model_type=User,
                 session=session,
-                id=message.from_user.id,
+                id=user_id,
                 days=days,
-                name=user_name,
-                attempts=0,
-                max_limit=3
+                name=model_name,
             )
             await message.answer(
                 f"🎉 <b>Payment successful!</b>\n\n"
@@ -93,15 +93,13 @@ async def process_successful_payment(message: Message, session: AsyncSession):
             )
 
         elif message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-            title = message.chat.title or f"Base_Group: {message.chat.id}"
+            model_name = message.chat.title or f"Base_Group: {message.chat.id}"
             await add_subscription_days(
                 model_type=Group,
                 session=session,
                 id=message.chat.id,
                 days=days,
-                name=title,
-                attempts=0,
-                max_limit=3
+                name=model_name,
             )
 
             buyer_name = message.from_user.username or message.from_user.first_name
@@ -112,24 +110,47 @@ async def process_successful_payment(message: Message, session: AsyncSession):
                 f"<i>Thank you for supporting the bot!</i>"
             )
 
-    except MaxRetriesExceededError:
-        logger.critical(f"Activation failed after retries. Charge ID: {charge_id}, User: {user_id}, Days: {days}")
+    except DatabaseError as err:
+        logger.critical(f"Activation failed after retries. Charge ID: {charge_id}, User: {user_id}, Days: {days}, Critical_Error: {err.orig}")
 
-        try:
-            await message.bot.refund_star_payment(
-                user_id=message.from_user.id,
-                telegram_payment_charge_id=charge_id
+        error = err.orig
+
+        sqlstate = getattr(error, "sqlstate", None)
+        model_type = Group if message.chat and message.chat.type in (ChatType.SUPERGROUP, ChatType.GROUP) else User
+        model_id = message.chat.id if message.chat and message.chat.type in (ChatType.SUPERGROUP, ChatType.GROUP) else message.from_user.id
+
+        if sqlstate and sqlstate.startswith(("08", "40", "53", "57")):
+            msg = await message.answer("Problems with DataBase connect. retrying request....")
+
+            await asyncio.sleep(3.5)
+
+            await add_subscription_days(
+                model_type=model_type,
+                session=session,
+                id=model_id,
+                days=days,
+                name=model_name,
             )
 
-            await message.answer(
-                "⚠️ <b>Technical Error</b>\n\n"
-                "Something went wrong while activating your subscription.\n"
-                "Your stars have been <b>successfully refunded</b> to your balance. Please try again later."
-            )
-        except Exception as refund_err:
-            logger.critical(f"Refund failed. Charge ID: {charge_id}, User: {user_id}, Error: {refund_err}")
-            await message.answer(
-                "❌ <b>Critical Error</b>\n\n"
-                "An error occurred while activating the subscription, and the automatic refund of stars failed.\n"
-                "Please contact support for assistance."
-            )
+            await msg.delete()
+            await message.answer("request done")
+
+        if sqlstate and sqlstate.startswith(("22", "23", "42")):
+            try:
+                await message.bot.refund_star_payment(
+                    user_id=message.from_user.id,
+                    telegram_payment_charge_id=charge_id
+                )
+
+                await message.answer(
+                    "⚠️ <b>Technical Error</b>\n\n"
+                    "Something went wrong while activating your subscription.\n"
+                    "Your stars have been <b>successfully refunded</b> to your balance. Please try again later."
+                )
+            except Exception as refund_err:
+                logger.critical(f"Refund failed. Charge ID: {charge_id}, User: {user_id}, Error: {refund_err}")
+                await message.answer(
+                    "❌ <b>Critical Error</b>\n\n"
+                    "An error occurred while activating the subscription, and the automatic refund of stars failed.\n"
+                    "Please contact support for assistance."
+                )
